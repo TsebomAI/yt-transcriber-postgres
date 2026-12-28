@@ -1,0 +1,22 @@
+services:
+  yt-transcriber:
+    build: .
+    image: yt-transcriber:latest
+    container_name: yt-transcriber
+    restart: "no"
+    # интерактивный запрос ссылки при запуске
+    stdin_open: true
+    tty: true
+    env_file:
+      - .env
+    volumes:
+      # сюда появятся пара файлов: <название>.mp3 и <название>.txt
+      - ./output:/data/output
+      # кэш моделей (whisper + pyannote), чтобы не скачивать при каждом запуске
+      - model-cache:/models
+    environment:
+      # отключить анонимную телеметрию pyannote
+      PYANNOTE_METRICS_ENABLED: "0"
+
+volumes:
+  model-cache:

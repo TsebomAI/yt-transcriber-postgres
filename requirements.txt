@@ -1,0 +1,14 @@
+# Скачивание аудио с YouTube
+yt-dlp[default]
+
+# Speech recognition (Whisper via CTranslate2)
+faster-whisper==1.2.1
+
+# PyAV < 19: faster-whisper 1.2.1 вызывает av.open(metadata_errors="ignore"),
+# а PyAV 19.0.0 удалил этот аргумент (фикс есть в main, но не вышел в релизе).
+# Без пина свежая установка faster-whisper падает на первом же файле:
+#   TypeError: open() got an unexpected keyword argument 'metadata_errors'
+av>=11,<19
+
+# Speaker diarization (тянет за собой torch, torchcodec, lightning и др.)
+pyannote.audio==4.2.0
