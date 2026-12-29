@@ -76,7 +76,17 @@ def track_page(request: Request, slug: str):
             select(Track).options(selectinload(Track.topic)).where(Track.slug == slug)
         )
     if not track: raise HTTPException(404)
-    return templates.TemplateResponse(request=request, name="track.html", context={"track": track, "segments": parse_transcript(track.transcript)})
+    segments = parse_transcript(track.transcript)
+    speakers = []
+    for segment in segments:
+        speaker = str(segment.get("speaker", "")).strip()
+        if speaker and speaker not in speakers:
+            speakers.append(speaker)
+    return templates.TemplateResponse(
+        request=request,
+        name="track.html",
+        context={"track": track, "segments": segments, "speakers": speakers},
+    )
 
 @app.post("/track/{slug}/transcript")
 def update_transcript(
