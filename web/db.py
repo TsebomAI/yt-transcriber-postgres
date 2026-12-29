@@ -13,6 +13,8 @@ class Topic(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     slug: Mapped[str] = mapped_column(String(220), unique=True)
     is_system: Mapped[bool] = mapped_column(Boolean, default=False)
+    banner_data: Mapped[bytes | None] = mapped_column(LargeBinary)
+    banner_mime: Mapped[str | None] = mapped_column(String(100))
     tracks: Mapped[list["Track"]] = relationship(back_populates="topic")
 class Track(Base):
     __tablename__ = "tracks"
@@ -33,4 +35,6 @@ class Track(Base):
 def init_db() -> None:
     Base.metadata.create_all(engine)
     with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE topics ADD COLUMN IF NOT EXISTS banner_data BYTEA"))
+        conn.execute(text("ALTER TABLE topics ADD COLUMN IF NOT EXISTS banner_mime VARCHAR(100)"))
         conn.execute(text("INSERT INTO topics (name, slug, is_system) VALUES ('Main', 'main', TRUE) ON CONFLICT (slug) DO NOTHING"))

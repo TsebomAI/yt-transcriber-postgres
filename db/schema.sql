@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS topics (
     name VARCHAR(200) NOT NULL UNIQUE,
     slug VARCHAR(220) NOT NULL UNIQUE,
     is_system BOOLEAN NOT NULL DEFAULT FALSE,
+    banner_data BYTEA,
+    banner_mime VARCHAR(100),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
