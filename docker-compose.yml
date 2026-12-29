@@ -5,6 +5,8 @@ services:
       POSTGRES_DB: transcriber
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
+      # Keep the host mount point itself non-empty-safe for initdb (.gitkeep is tracked).
+      PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       # Database files are persisted under db/data; schema.sql remains the bootstrap script.
       - ./db/data:/var/lib/postgresql/data
