@@ -30,7 +30,10 @@ def home(request: Request):
             .group_by(Topic.id)
             .order_by(Topic.is_system.desc(), Topic.name)
         ).all()
-        topic_items = [{"topic": topic, "track_count": count} for topic, count in topics]
+        topic_items = [
+            {"topic": topic, "track_count": count, "has_banner": bool(topic.banner_data)}
+            for topic, count in topics
+        ]
     return templates.TemplateResponse(request=request, name="home.html", context={"topics": topic_items})
 @app.get("/topic/{slug}/banner")
 def topic_banner(slug: str):
