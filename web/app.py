@@ -275,13 +275,16 @@ def admin(request: Request):
             .order_by(Topic.name)
         ).all()
         topics = [
-            {"topic": topic, "track_count": count, "has_tracks": count > 0, "has_banner": bool(topic.banner_data)}
+            {
+                "topic": topic,
+                "track_count": count,
+                "has_tracks": count > 0,
+                "has_banner": bool(topic.banner_data),
+                "banner_mime": topic.banner_mime,
+            }
             for topic, count in topic_rows
         ]
-        tracks = db.scalars(
-            select(Track).options(selectinload(Track.topic)).order_by(Track.id.desc())
-        ).all()
-    return templates.TemplateResponse(request=request, name="admin.html", context={"topics": topics, "tracks": tracks})
+    return templates.TemplateResponse(request=request, name="admin.html", context={"topics": topics})
 @app.post("/admin/topics")
 def add_topic(name: str = Form(...)):
     with SessionLocal() as db: db.add(Topic(name=name.strip(), slug=slugify(name))); db.commit()
