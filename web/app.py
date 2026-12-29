@@ -4,6 +4,7 @@ import logging
 import re
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -299,6 +300,55 @@ def delete_topic(topic_id: int):
             raise HTTPException(409, "Topic with content cannot be deleted")
         db.delete(topic); db.commit()
     return RedirectResponse("/admin", 303)
+def transcribe_audio_job(audio_data: bytes, filename: str, topic_id: int, source_url: str = "") -> None:
+    """Transcribe an MP3 payload and persist its audio and transcript."""
+    from app.config import load_config
+    from app.diarize import load_pipeline
+    from app.main import transcribe_file
+    from app.asr import load_model
+
+    try:
+        config = load_config()
+        pipeline = load_pipeline(config)
+        whisper_model = load_model(config)
+        safe_filename = Path(unquote(filename)).name
+        title = Path(safe_filename).stem.strip() or "Uploaded audio"
+        with tempfile.TemporaryDirectory(prefix="yt-content-upload-") as tmp_dir:
+            audio_path = Path(tmp_dir) / f"{slugify(title)}.mp3"
+            audio_path.write_bytes(audio_data)
+            phrases, language = transcribe_file(audio_path, config, whisper_model, pipeline)
+            transcript = "\n".join(
+                f"[{phrase.start:.3f} --> {phrase.end:.3f}] {phrase.speaker}: {phrase.text}"
+                for phrase in phrases
+            )
+            with SessionLocal() as db:
+                topic = db.get(Topic, topic_id) or db.scalar(select(Topic).where(Topic.slug == "main"))
+                if topic is None:
+                    raise RuntimeError("Default Main topic was not initialized")
+                base_slug = slugify(title)
+                slug = base_slug
+                suffix = 2
+                while db.scalar(select(Track.id).where(Track.slug == slug)) is not None:
+                    slug = f"{base_slug}-{suffix}"
+                    suffix += 1
+                db.add(Track(
+                    topic_id=topic.id,
+                    title=title,
+                    slug=slug,
+                    source_url=source_url or None,
+                    description="",
+                    language=language,
+                    transcript=transcript,
+                    audio_data=audio_data,
+                    audio_mime="audio/mpeg",
+                    is_published=True,
+                ))
+                db.commit()
+        logger.info("Uploaded audio transcription saved: %s", title)
+    except Exception:
+        logger.exception("Uploaded audio transcription job failed")
+
+
 def transcribe_youtube_job(source_url: str, topic_id: int) -> None:
     """Download and transcribe a YouTube URL, then persist the complete result."""
     from app.config import load_config
@@ -366,4 +416,28 @@ def add_track(
         if topic is None:
             raise HTTPException(404, "Тема не найдена")
     background_tasks.add_task(transcribe_youtube_job, source_url, topic_id)
+    return RedirectResponse("/admin", 303)
+
+@app.post("/admin/tracks/upload")
+async def upload_audio_track(
+    background_tasks: BackgroundTasks,
+    audio_file: UploadFile = File(...),
+    topic_id: int = Form(...),
+):
+    filename = Path(unquote(audio_file.filename or "audio.mp3")).name
+    if Path(filename).suffix.lower() != ".mp3":
+        raise HTTPException(400, "Загрузите файл с расширением .mp3")
+    if audio_file.content_type not in {"audio/mpeg", "audio/mp3", "application/octet-stream"}:
+        raise HTTPException(400, "Загруженный файл не распознан как MP3")
+    audio_data = await audio_file.read(100 * 1024 * 1024 + 1)
+    if not audio_data or len(audio_data) > 100 * 1024 * 1024:
+        raise HTTPException(400, "Размер MP3 должен быть до 100 МБ")
+    if not audio_data.startswith(b"ID3") and not (
+        len(audio_data) >= 2 and audio_data[0] == 0xFF and (audio_data[1] & 0xE0) == 0xE0
+    ):
+        raise HTTPException(400, "Файл не имеет сигнатуры MP3")
+    with SessionLocal() as db:
+        if db.get(Topic, topic_id) is None:
+            raise HTTPException(404, "Тема не найдена")
+    background_tasks.add_task(transcribe_audio_job, audio_data, filename, topic_id)
     return RedirectResponse("/admin", 303)
