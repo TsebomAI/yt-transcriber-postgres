@@ -51,6 +51,26 @@ def topic_banner(slug: str):
         headers={"Cache-Control": "no-cache, must-revalidate"},
     )
 
+@app.post("/topic/{slug}/name")
+def update_topic_name(slug: str, name: str = Form(...)):
+    name = name.strip()
+    if not name:
+        raise HTTPException(400, "Название темы не может быть пустым")
+    if len(name) > 200:
+        raise HTTPException(400, "Название темы не должно превышать 200 символов")
+    with SessionLocal() as db:
+        topic = db.scalar(select(Topic).where(Topic.slug == slug))
+        if topic is None:
+            raise HTTPException(404, "Тема не найдена")
+        if topic.is_system:
+            raise HTTPException(403, "Название системной темы нельзя изменить")
+        duplicate = db.scalar(select(Topic.id).where(Topic.name == name, Topic.id != topic.id))
+        if duplicate is not None:
+            raise HTTPException(409, "Тема с таким названием уже существует")
+        topic.name = name
+        db.commit()
+    return RedirectResponse(f"/topic/{slug}", 303)
+
 @app.post("/topic/{slug}/banner")
 async def upload_topic_banner(slug: str, banner: UploadFile = File(...)):
     allowed_types = {"image/jpeg", "image/png", "image/webp", "image/gif"}
