@@ -39,8 +39,28 @@ def topic_page(request: Request, slug: str):
             select(Topic).options(selectinload(Topic.tracks)).where(Topic.slug == slug)
         )
         tracks = list(topic.tracks) if topic else []
+        all_topics = db.scalars(select(Topic).order_by(Topic.name)).all()
+        topic_options = [{"id": item.id, "name": item.name} for item in all_topics]
     if not topic: raise HTTPException(404)
-    return templates.TemplateResponse(request=request, name="topic.html", context={"topic": topic, "tracks": tracks})
+    return templates.TemplateResponse(request=request, name="topic.html", context={"topic": topic, "tracks": tracks, "topics": topic_options})
+@app.post("/topic/{slug}/tracks/{track_id}/move")
+def move_track(slug: str, track_id: int, topic_id: int = Form(...)):
+    with SessionLocal() as db:
+        current_topic = db.scalar(select(Topic).where(Topic.slug == slug))
+        if current_topic is None:
+            raise HTTPException(404, "Текущая тема не найдена")
+        track = db.scalar(
+            select(Track).where(Track.id == track_id, Track.topic_id == current_topic.id)
+        )
+        if track is None:
+            raise HTTPException(404, "Дорожка не найдена в этой теме")
+        target_topic = db.get(Topic, topic_id)
+        if target_topic is None:
+            raise HTTPException(404, "Тема назначения не найдена")
+        track.topic_id = target_topic.id
+        db.commit()
+    return RedirectResponse(f"/topic/{slug}", 303)
+
 @app.post("/topic/{slug}/tracks/{track_id}/delete")
 def delete_track(slug: str, track_id: int):
     with SessionLocal() as db:
