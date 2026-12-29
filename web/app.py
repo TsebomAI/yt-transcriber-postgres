@@ -42,7 +42,10 @@ def topic_page(request: Request, slug: str):
     return templates.TemplateResponse(request=request, name="topic.html", context={"topic": topic, "tracks": tracks})
 @app.get("/track/{slug}", response_class=HTMLResponse)
 def track_page(request: Request, slug: str):
-    with SessionLocal() as db: track = db.scalar(select(Track).where(Track.slug == slug))
+    with SessionLocal() as db:
+        track = db.scalar(
+            select(Track).options(selectinload(Track.topic)).where(Track.slug == slug)
+        )
     if not track: raise HTTPException(404)
     return templates.TemplateResponse(request=request, name="track.html", context={"track": track})
 @app.get("/track/{slug}/audio")
