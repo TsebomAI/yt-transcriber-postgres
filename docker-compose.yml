@@ -23,7 +23,8 @@ services:
       - "${WEB_PORT:-8000}:8000"
     env_file: [.env]
     depends_on:
-      postgres: {condition: service_healthy}
+      postgres:
+        condition: service_healthy
   yt-transcriber:
     build: .
     stdin_open: true
