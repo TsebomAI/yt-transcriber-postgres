@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block title %}{{ topic.name }}{% endblock %}{% block content %}<a href="/">← Все темы</a><h1>{{ topic.name }}</h1><div class="list">{% for track in tracks %}<a class="item" href="/track/{{ track.slug }}"><h2>{{ track.title }}</h2><p>{{ track.description }}</p></a>{% else %}<p>В этой теме нет контента.</p>{% endfor %}</div>{% endblock %}

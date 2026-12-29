@@ -12,3 +12,10 @@ av>=11,<19
 
 # Speaker diarization (тянет за собой torch, torchcodec, lightning и др.)
 pyannote.audio==4.2.0
+# PostgreSQL content database and admin/public web site
+fastapi
+uvicorn[standard]
+jinja2
+python-multipart
+psycopg[binary]
+SQLAlchemy>=2.0,<3

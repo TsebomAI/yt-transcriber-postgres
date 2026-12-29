@@ -6,3 +6,7 @@ __pycache__/
 # результаты работы
 output/*
 !output/.gitkeep
+
+# PostgreSQL data files
+ db/data/*
+!db/data/.gitkeep

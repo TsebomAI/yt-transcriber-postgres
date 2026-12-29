@@ -35,4 +35,6 @@ ENV OUTPUT_DIR=/data/output
 
 RUN mkdir -p /data/output
 
+COPY web/ web/
+
 ENTRYPOINT ["python", "-m", "app"]
