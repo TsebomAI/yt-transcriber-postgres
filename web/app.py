@@ -88,6 +88,40 @@ def track_page(request: Request, slug: str):
         context={"track": track, "segments": segments, "speakers": speakers},
     )
 
+@app.post("/track/{slug}/speakers")
+def update_speakers(slug: str, speakers_json: str = Form(...)):
+    try:
+        speakers = json.loads(speakers_json)
+        if not isinstance(speakers, list):
+            raise ValueError
+    except (json.JSONDecodeError, ValueError):
+        raise HTTPException(400, "Некорректный список персонажей")
+
+    rename = {}
+    for item in speakers:
+        if not isinstance(item, dict):
+            raise HTTPException(400, "Некорректный персонаж")
+        old = str(item.get("old", "")).strip()
+        new = str(item.get("new", "")).strip()
+        if new:
+            if new in rename.values() and old != new:
+                raise HTTPException(400, "Имена персонажей должны быть уникальными")
+            rename[old] = new
+
+    with SessionLocal() as db:
+        track = db.scalar(select(Track).where(Track.slug == slug))
+        if not track:
+            raise HTTPException(404, "Дорожка не найдена")
+        lines = []
+        for segment in parse_transcript(track.transcript):
+            old_speaker = str(segment.get("speaker", ""))
+            speaker = rename.get(old_speaker, old_speaker)
+            label = f"{speaker}: " if speaker else ""
+            lines.append(f"[{segment.get('start', '')} --> {segment.get('end', '')}] {label}{segment.get('text', '')}")
+        track.transcript = "\n".join(lines)
+        db.commit()
+    return RedirectResponse(f"/track/{slug}", 303)
+
 @app.post("/track/{slug}/transcript")
 def update_transcript(
     slug: str,
