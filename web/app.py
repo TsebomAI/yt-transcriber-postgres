@@ -145,6 +145,21 @@ def parse_transcript(transcript: str) -> list[dict[str, object]]:
         result.append(match.groupdict())
     return result
 
+@app.post("/track/{slug}/title")
+def update_track_title(slug: str, title: str = Form(...)):
+    title = title.strip()
+    if not title:
+        raise HTTPException(400, "Название дорожки не может быть пустым")
+    if len(title) > 300:
+        raise HTTPException(400, "Название не должно превышать 300 символов")
+    with SessionLocal() as db:
+        track = db.scalar(select(Track).where(Track.slug == slug))
+        if track is None:
+            raise HTTPException(404, "Дорожка не найдена")
+        track.title = title
+        db.commit()
+    return RedirectResponse(f"/track/{slug}", 303)
+
 @app.get("/track/{slug}", response_class=HTMLResponse)
 def track_page(request: Request, slug: str):
     with SessionLocal() as db:
