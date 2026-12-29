@@ -21,7 +21,10 @@ services:
     command: python -m web
     ports:
       - "${WEB_PORT:-8000}:8000"
-    env_file: [.env]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://postgres:postgres@postgres:5432/transcriber}
     depends_on:
       postgres:
         condition: service_healthy
@@ -29,6 +32,9 @@ services:
     build: .
     stdin_open: true
     tty: true
+    # This is a one-shot CLI service. Keep it out of the regular `docker compose up`
+    # stack; run it explicitly with `docker compose run --rm yt-transcriber ...`.
+    profiles: ["transcribe"]
     env_file: [.env]
     volumes:
       - ./output:/data/output
