@@ -50,8 +50,8 @@ async def upload_topic_banner(slug: str, banner: UploadFile = File(...)):
     if not data or len(data) > 8 * 1024 * 1024:
         raise HTTPException(400, "Размер баннера должен быть от 1 байта до 8 МБ")
     signatures = {
-        "image/jpeg": data.startswith(b"\\xff\\xd8\\xff"),
-        "image/png": data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
+        "image/jpeg": data.startswith(b"\xff\xd8\xff"),
+        "image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
         "image/webp": len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP",
         "image/gif": data.startswith((b"GIF87a", b"GIF89a")),
     }
