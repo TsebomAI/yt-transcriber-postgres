@@ -39,7 +39,13 @@ def topic_banner(slug: str):
         if topic is None or topic.banner_data is None or topic.banner_mime is None:
             raise HTTPException(404, "Баннер темы не найден")
         banner_data, banner_mime = topic.banner_data, topic.banner_mime
-    return Response(banner_data, media_type=banner_mime, headers={"Cache-Control": "public, max-age=3600"})
+    # A new upload replaces these BYTEA values in the same topic row.
+    # Disable browser caching so the new banner is shown immediately.
+    return Response(
+        banner_data,
+        media_type=banner_mime,
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
 
 @app.post("/topic/{slug}/banner")
 async def upload_topic_banner(slug: str, banner: UploadFile = File(...)):
