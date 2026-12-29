@@ -41,8 +41,8 @@ def topic_banner(slug: str):
         banner_data, banner_mime = topic.banner_data, topic.banner_mime
     return Response(banner_data, media_type=banner_mime, headers={"Cache-Control": "public, max-age=3600"})
 
-@app.post("/admin/topics/{topic_id}/banner")
-async def upload_topic_banner(topic_id: int, banner: UploadFile = File(...)):
+@app.post("/topic/{slug}/banner")
+async def upload_topic_banner(slug: str, banner: UploadFile = File(...)):
     allowed_types = {"image/jpeg", "image/png", "image/webp", "image/gif"}
     if banner.content_type not in allowed_types:
         raise HTTPException(400, "Поддерживаются изображения JPEG, PNG, WebP и GIF")
@@ -58,24 +58,24 @@ async def upload_topic_banner(topic_id: int, banner: UploadFile = File(...)):
     if not signatures[banner.content_type]:
         raise HTTPException(400, "Тип файла не совпадает с содержимым изображения")
     with SessionLocal() as db:
-        topic = db.get(Topic, topic_id)
+        topic = db.scalar(select(Topic).where(Topic.slug == slug))
         if topic is None:
             raise HTTPException(404, "Тема не найдена")
         topic.banner_data = data
         topic.banner_mime = banner.content_type
         db.commit()
-    return RedirectResponse("/admin", 303)
+    return RedirectResponse(f"/topic/{slug}", 303)
 
-@app.post("/admin/topics/{topic_id}/banner/delete")
-def delete_topic_banner(topic_id: int):
+@app.post("/topic/{slug}/banner/delete")
+def delete_topic_banner(slug: str):
     with SessionLocal() as db:
-        topic = db.get(Topic, topic_id)
+        topic = db.scalar(select(Topic).where(Topic.slug == slug))
         if topic is None:
             raise HTTPException(404, "Тема не найдена")
         topic.banner_data = None
         topic.banner_mime = None
         db.commit()
-    return RedirectResponse("/admin", 303)
+    return RedirectResponse(f"/topic/{slug}", 303)
 
 @app.get("/topic/{slug}", response_class=HTMLResponse)
 def topic_page(request: Request, slug: str):
@@ -87,8 +87,9 @@ def topic_page(request: Request, slug: str):
         topic_has_banner = bool(topic and topic.banner_data)
         all_topics = db.scalars(select(Topic).order_by(Topic.name)).all()
         topic_options = [{"id": item.id, "name": item.name} for item in all_topics]
+        topic_is_system = bool(topic and topic.is_system)
     if not topic: raise HTTPException(404)
-    return templates.TemplateResponse(request=request, name="topic.html", context={"topic": topic, "tracks": tracks, "topics": topic_options, "topic_has_banner": topic_has_banner})
+    return templates.TemplateResponse(request=request, name="topic.html", context={"topic": topic, "tracks": tracks, "topics": topic_options, "topic_has_banner": topic_has_banner, "topic_is_system": topic_is_system})
 @app.post("/topic/{slug}/tracks/{track_id}/move")
 def move_track(slug: str, track_id: int, topic_id: int = Form(...)):
     with SessionLocal() as db:
