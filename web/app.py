@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import logging
 import re
 import tempfile
@@ -55,6 +56,19 @@ def delete_track(slug: str, track_id: int):
         db.commit()
     return RedirectResponse(f"/topic/{slug}", 303)
 
+def parse_transcript(transcript: str) -> list[dict[str, object]]:
+    """Parse editable [start --> end] speaker: text lines."""
+    result = []
+    pattern = re.compile(r"^\[(?P<start>[0-9:.]+)\s*-->\s*(?P<end>[0-9:.]+)\]\s*(?:(?P<speaker>[^:]*):\s*)?(?P<text>.*)$")
+    for line in transcript.splitlines():
+        match = pattern.match(line.strip())
+        if not match:
+            if line.strip():
+                result.append({"start": "", "end": "", "speaker": "", "text": line.strip()})
+            continue
+        result.append(match.groupdict())
+    return result
+
 @app.get("/track/{slug}", response_class=HTMLResponse)
 def track_page(request: Request, slug: str):
     with SessionLocal() as db:
@@ -62,7 +76,55 @@ def track_page(request: Request, slug: str):
             select(Track).options(selectinload(Track.topic)).where(Track.slug == slug)
         )
     if not track: raise HTTPException(404)
-    return templates.TemplateResponse(request=request, name="track.html", context={"track": track})
+    return templates.TemplateResponse(request=request, name="track.html", context={"track": track, "segments": parse_transcript(track.transcript)})
+
+@app.post("/track/{slug}/transcript")
+def update_transcript(
+    slug: str,
+    segments_json: str = Form(...),
+):
+    try:
+        segments = json.loads(segments_json)
+        if not isinstance(segments, list):
+            raise ValueError
+    except (json.JSONDecodeError, ValueError):
+        raise HTTPException(400, "Некорректный формат расшифровки")
+
+    lines = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            raise HTTPException(400, "Некорректный отрывок расшифровки")
+        start = str(segment.get("start", "")).strip()
+        end = str(segment.get("end", "")).strip()
+        speaker = str(segment.get("speaker", "")).strip()
+        text = str(segment.get("text", "")).strip()
+        if not start or not end or not text:
+            raise HTTPException(400, "Начало, конец и текст каждого отрывка обязательны")
+        def seconds(value: str) -> float:
+            parts = value.split(":")
+            if len(parts) == 1:
+                return float(parts[0])
+            if len(parts) == 2:
+                return float(parts[0]) * 60 + float(parts[1])
+            if len(parts) == 3:
+                return float(parts[0]) * 3600 + float(parts[1]) * 60 + float(parts[2])
+            raise ValueError
+        try:
+            start_seconds = seconds(start)
+            end_seconds = seconds(end)
+        except ValueError:
+            raise HTTPException(400, "Время: секунды или формат ЧЧ:ММ:СС")
+        if start_seconds < 0 or end_seconds < start_seconds:
+            raise HTTPException(400, "Проверьте интервалы времени")
+        label = f"{speaker}: " if speaker else ""
+        lines.append(f"[{start} --> {end}] {label}{text}")
+
+    with SessionLocal() as db:
+        track = db.scalar(select(Track).where(Track.slug == slug))
+        if not track: raise HTTPException(404, "Дорожка не найдена")
+        track.transcript = "\n".join(lines)
+        db.commit()
+    return RedirectResponse(f"/track/{slug}", 303)
 @app.get("/track/{slug}/audio")
 def audio(slug: str):
     with SessionLocal() as db: track = db.scalar(select(Track).where(Track.slug == slug))
