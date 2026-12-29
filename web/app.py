@@ -1,12 +1,17 @@
 from __future__ import annotations
+import logging
 import re
-from fastapi import FastAPI, Form, HTTPException, Request
+import tempfile
+from pathlib import Path
+from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 from .db import SessionLocal, Topic, Track, init_db
+
+logger = logging.getLogger(__name__)
 app = FastAPI(title="YT Transcriber Content")
 app.mount("/static", StaticFiles(directory="web/static"), name="static")
 templates = Jinja2Templates(directory="web/templates")
@@ -76,10 +81,71 @@ def delete_topic(topic_id: int):
             raise HTTPException(409, "Topic with content cannot be deleted")
         db.delete(topic); db.commit()
     return RedirectResponse("/admin", 303)
+def transcribe_youtube_job(source_url: str, topic_id: int) -> None:
+    """Download and transcribe a YouTube URL, then persist the complete result."""
+    from app.config import load_config
+    from app.diarize import load_pipeline
+    from app.main import transcribe_file
+    from app.youtube import download_audio, is_youtube_url
+    from app.asr import load_model
+
+    if not is_youtube_url(source_url):
+        logger.error("Rejected non-YouTube URL submitted to transcription job")
+        return
+
+    try:
+        config = load_config()
+        pipeline = load_pipeline(config)
+        whisper_model = load_model(config)
+        with tempfile.TemporaryDirectory(prefix="yt-content-") as tmp_dir:
+            audio_path = download_audio(source_url, Path(tmp_dir))
+            phrases, language = transcribe_file(audio_path, config, whisper_model, pipeline)
+            transcript = "\n".join(
+                f"[{phrase.start:.3f} --> {phrase.end:.3f}] {phrase.speaker}: {phrase.text}"
+                for phrase in phrases
+            )
+            title = audio_path.stem.strip() or "YouTube track"
+            with SessionLocal() as db:
+                topic = db.get(Topic, topic_id) or db.scalar(select(Topic).where(Topic.slug == "main"))
+                if topic is None:
+                    raise RuntimeError("Default Main topic was not initialized")
+                base_slug = slugify(title)
+                slug = base_slug
+                suffix = 2
+                while db.scalar(select(Track.id).where(Track.slug == slug)) is not None:
+                    slug = f"{base_slug}-{suffix}"
+                    suffix += 1
+                db.add(Track(
+                    topic_id=topic.id,
+                    title=title,
+                    slug=slug,
+                    source_url=source_url,
+                    description="",
+                    language=language,
+                    transcript=transcript,
+                    audio_data=audio_path.read_bytes(),
+                    audio_mime="audio/mpeg",
+                    is_published=True,
+                ))
+                db.commit()
+        logger.info("YouTube transcription saved: %s", source_url)
+    except Exception:
+        logger.exception("YouTube transcription job failed for submitted URL")
+
 @app.post("/admin/tracks")
-def add_track(title: str = Form(...), topic_id: int = Form(...), transcript: str = Form(""), description: str = Form(""), source_url: str = Form("")):
+def add_track(
+    background_tasks: BackgroundTasks,
+    source_url: str = Form(...),
+    topic_id: int = Form(...),
+):
+    from app.youtube import is_youtube_url
+
+    source_url = source_url.strip()
+    if not is_youtube_url(source_url):
+        raise HTTPException(400, "Введите корректную ссылку на YouTube")
     with SessionLocal() as db:
-        slug = slugify(title)
-        if db.scalar(select(Track).where(Track.slug == slug)): slug = f"{slug}-{db.scalar(select(Track.id).order_by(Track.id.desc())) + 1}"
-        db.add(Track(title=title.strip(), slug=slug, topic_id=topic_id, transcript=transcript, description=description, source_url=source_url)); db.commit()
+        topic = db.get(Topic, topic_id)
+        if topic is None:
+            raise HTTPException(404, "Тема не найдена")
+    background_tasks.add_task(transcribe_youtube_job, source_url, topic_id)
     return RedirectResponse("/admin", 303)

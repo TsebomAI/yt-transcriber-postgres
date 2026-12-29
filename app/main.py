@@ -36,8 +36,8 @@ def _render(fmt: str, phrases, source_name: str, language: str | None) -> str:
     raise ValueError(f"Неизвестный формат вывода: {fmt}")
 
 
-def process_file(audio_path: Path, config: Config, whisper_model, pipeline) -> list[Path]:
-    """Обрабатывает один MP3-файл и возвращает список созданных файлов результата."""
+def transcribe_file(audio_path: Path, config: Config, whisper_model, pipeline):
+    """Распознаёт аудио и возвращает структурированные фразы и язык."""
     logger.info("=" * 70)
     logger.info("Расшифровка: %s", audio_path.name)
     config.output_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +62,15 @@ def process_file(audio_path: Path, config: Config, whisper_model, pipeline) -> l
     named = apply_speaker_names(phrases, config.speaker_names)
 
     language = config.language if config.language != "auto" else None
+    return named, language
+
+
+def process_file(audio_path: Path, config: Config, whisper_model, pipeline) -> list[Path]:
+    """Обрабатывает один MP3-файл и возвращает список созданных файлов результата."""
+    logger.info("=" * 70)
+    logger.info("Расшифровка: %s", audio_path.name)
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+    named, language = transcribe_file(audio_path, config, whisper_model, pipeline)
     outputs: list[Path] = []
     for fmt in config.output_formats:
         target = config.output_dir / f"{audio_path.stem}.{fmt}"

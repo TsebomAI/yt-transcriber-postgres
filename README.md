@@ -9,7 +9,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Сайт и админка доступны снаружи контейнера: `http://localhost:8000/` и `http://localhost:8000/admin`.
+Сайт и админка доступны снаружи контейнера: `http://localhost:8000/` и `http://localhost:8000/admin`. В админке для создания дорожки укажите URL YouTube и тему; сервис скачает MP3, выполнит транскрибацию исходным pipeline и сохранит аудио и результат в PostgreSQL. Для диаризации укажите `HF_TOKEN` в `.env` и примите условия модели на Hugging Face.
 
 При первом запуске создаются таблицы и системная неудаляемая тема `Main`. PostgreSQL хранит данные в `./db/data`; `db/schema.sql` подключается как bootstrap-скрипт при создании новой БД. Для существующей базы укажите её SQLAlchemy URL в `.env` через `DATABASE_URL`.
 

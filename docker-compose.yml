@@ -20,6 +20,8 @@ services:
     build: .
     entrypoint: []
     command: ["python", "-m", "web"]
+    volumes:
+      - model-cache:/models
     ports:
       - "${WEB_PORT:-8000}:8000"
     env_file:

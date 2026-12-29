@@ -4,6 +4,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HF_HOME=/models/hf \
+    TORCH_HOME=/models/torch \
     PYANNOTE_METRICS_ENABLED=0
 
 # ffmpeg нужен yt-dlp (конвертация в MP3) и pyannote (декодирование аудио);
