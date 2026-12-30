@@ -30,6 +30,10 @@ def database_url() -> str:
     return DB_URL
 
 
+def default_database_url() -> str:
+    return DEFAULT_DB_URL
+
+
 def runtime_settings() -> dict:
     try:
         data = json.loads(RUNTIME_CONFIG.read_text(encoding="utf-8"))

@@ -24,6 +24,7 @@ from .db import (
     TranscriptionJob,
     configure_database,
     database_url,
+    default_database_url,
     init_db,
     runtime_settings,
     save_runtime_settings,
@@ -700,6 +701,7 @@ def database_settings_page(request: Request, message: str = ""):
         context={
             "message": message,
             "db_url": settings.get("url", ""),
+            "default_db_url": default_database_url(),
             "using_runtime_url": bool(settings.get("url")),
             "safe_url": safe_url,
             "backup_enabled": settings.get("backup_enabled", False),
@@ -712,9 +714,20 @@ def database_settings_page(request: Request, message: str = ""):
 
 @app.post("/admin/settings/database")
 def save_database_settings(
-    database_url_value: str = Form(...),
+    database_url_value: str = Form(""),
     action: str = Form("save"),
 ):
+    if action == "default":
+        from .db import RUNTIME_CONFIG
+        try:
+            configure_database(default_database_url())
+            init_db()
+            RUNTIME_CONFIG.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.exception("Unable to switch to the default database")
+            raise HTTPException(400, "Не удалось подключиться к базе данных по умолчанию") from exc
+        return RedirectResponse("/admin/settings?message=Подключение+к+базе+по+умолчанию+восстановлено", 303)
+
     url = database_url_value.strip()
     if not url.startswith(("postgresql://", "postgresql+psycopg://")):
         raise HTTPException(400, "Укажите PostgreSQL URL (postgresql:// или postgresql+psycopg://)")
