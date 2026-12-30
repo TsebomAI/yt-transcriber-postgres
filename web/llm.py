@@ -114,6 +114,43 @@ def normalize_analysis(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def correct_transcript_phrase(our_text: str, youtube_text: str) -> str:
+    """Correct ASR text using YouTube captions while returning text only."""
+    settings = analysis_settings()
+    if not settings["enabled"]:
+        return our_text
+    system_prompt = (
+        "Ты корректируешь расшифровку английской речи. YouTube-текст считается более точным. "
+        "Верни только исправленный текст без кавычек, пояснений и markdown. "
+        "Не добавляй слова, которых нет ни в одном из вариантов, не меняй смысл и не объединяй реплики."
+    )
+    payload = {
+        "model": settings["model"],
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"Наша расшифровка:\n{our_text}\n\nТекст YouTube:\n{youtube_text}"},
+        ],
+        "stream": False,
+        "max_tokens": min(settings["max_tokens"], 300),
+        "temperature": 0,
+    }
+    request = urllib.request.Request(
+        _chat_completions_url(settings["base_url"]),
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": f"Bearer {settings['api_key']}", "Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=settings["timeout"]) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        content = data["choices"][0]["message"]["content"]
+        if isinstance(content, list):
+            content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+        return " ".join(str(content).strip().strip('`\"').split()) or our_text
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, KeyError, IndexError, TypeError, json.JSONDecodeError):
+        return our_text
+
+
 def analyze_phrase(text: str) -> dict[str, Any]:
     settings = analysis_settings()
     if not settings["enabled"]:

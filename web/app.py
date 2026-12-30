@@ -13,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 from .db import PhraseAnalysis, SessionLocal, Topic, Track, TranscriptionJob, init_db
-from .llm import analyze_phrase, is_analysis_enabled, phrase_hash
+from .llm import analyze_phrase, correct_transcript_phrase, is_analysis_enabled, phrase_hash
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="YT Transcriber Content")
@@ -686,7 +686,7 @@ def transcribe_youtube_job(source_url: str, topic_id: int, job_id: int | None = 
     from app.config import load_config
     from app.diarize import load_pipeline
     from app.main import transcribe_file
-    from app.youtube import download_audio, is_youtube_url
+    from app.youtube import correct_phrases_with_subtitles, download_audio_and_subtitles, is_youtube_url, parse_youtube_subtitles
     from app.asr import load_model
 
     if not is_youtube_url(source_url):
@@ -698,8 +698,11 @@ def transcribe_youtube_job(source_url: str, topic_id: int, job_id: int | None = 
         pipeline = load_pipeline(config)
         whisper_model = load_model(config)
         with tempfile.TemporaryDirectory(prefix="yt-content-") as tmp_dir:
-            audio_path = download_audio(source_url, Path(tmp_dir))
+            audio_path, subtitles_path = download_audio_and_subtitles(source_url, Path(tmp_dir))
             phrases, language = transcribe_file(audio_path, config, whisper_model, pipeline)
+            subtitles = parse_youtube_subtitles(subtitles_path)
+            if subtitles:
+                phrases = correct_phrases_with_subtitles(phrases, subtitles, correct_transcript_phrase)
             transcript = "\n".join(
                 f"[{phrase.start:.3f} --> {phrase.end:.3f}] {phrase.speaker}: {phrase.text}"
                 for phrase in phrases

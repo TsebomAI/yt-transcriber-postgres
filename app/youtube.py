@@ -4,6 +4,9 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import json
+from difflib import SequenceMatcher
+import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
@@ -41,6 +44,86 @@ def build_download_command(url: str, output_template: str) -> list[str]:
         output_template,
         url,
     ]
+
+
+def download_audio_and_subtitles(url: str, output_dir: Path) -> tuple[Path, Path | None]:
+    """Download MP3 and the best available English YouTube subtitles."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="yt-transcriber-") as tmp_dir:
+        template = str(Path(tmp_dir) / "%(title)s.%(ext)s")
+        command = [
+            "yt-dlp", "--no-playlist", "-x", "--audio-format", "mp3", "--audio-quality", "0",
+            "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en",
+            "--sub-format", "json3/vtt/srt", "-o", template, url,
+        ]
+        logger.info("Скачивание аудио и субтитров: %s", url)
+        result = subprocess.run(command)
+        if result.returncode != 0:
+            raise RuntimeError(f"yt-dlp не смог скачать аудио (код возврата {result.returncode}).")
+        candidates = sorted(Path(tmp_dir).glob("*.mp3"))
+        if not candidates:
+            raise RuntimeError("yt-dlp завершился, но MP3-файл не найден.")
+        subtitle_candidates = sorted(
+            path for path in Path(tmp_dir).iterdir()
+            if path.suffix.lower() in {".json3", ".vtt", ".srt"}
+        )
+        audio_target = output_dir / candidates[0].name
+        subtitle_target = output_dir / subtitle_candidates[0].name if subtitle_candidates else None
+        shutil.move(str(candidates[0]), str(audio_target))
+        if subtitle_target:
+            shutil.move(str(subtitle_candidates[0]), str(subtitle_target))
+    logger.info("Аудио скачано: %s; субтитры: %s", audio_target, subtitle_target or "нет")
+    return audio_target, subtitle_target
+
+
+def parse_youtube_subtitles(path: Path | None) -> list[tuple[float, float, str]]:
+    if path is None or not path.exists():
+        return []
+    if path.suffix.lower() == ".json3":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        result = []
+        for event in data.get("events", []):
+            if not event.get("segs"):
+                continue
+            text = "".join(str(seg.get("utf8", "")) for seg in event["segs"]).strip()
+            if text and event.get("tStartMs") is not None:
+                start = float(event["tStartMs"]) / 1000
+                result.append((start, start + float(event.get("dDurationMs", 0)) / 1000, text))
+        return result
+    text = path.read_text(encoding="utf-8", errors="replace")
+    result = []
+    if path.suffix.lower() == ".srt":
+        blocks = re.split(r"\n\s*\n", text)
+        for block in blocks:
+            lines = block.strip().splitlines()
+            if len(lines) >= 3 and " --> " in lines[1]:
+                timing, *caption = lines[1:]
+                start, end = timing.split(" --> ")[:2]
+                result.append((_subtitle_time(start), _subtitle_time(end), " ".join(caption)))
+    else:
+        for match in re.finditer(r"<p t=\"(\d+)\" d=\"(\d+)\"[^>]*>(.*?)</p>", text, re.S):
+            caption = re.sub(r"<[^>]+>", "", match.group(3)).replace("&amp;", "&").strip()
+            result.append((int(match.group(1)) / 1000, (int(match.group(1)) + int(match.group(2))) / 1000, caption))
+    return result
+
+
+def _subtitle_time(value: str) -> float:
+    value = value.replace(",", ".")
+    parts = [float(part) for part in value.split(":")]
+    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def correct_phrases_with_subtitles(phrases, subtitles, corrector):
+    """Use YouTube text only inside our timed speaker segments; never change speakers/times."""
+    from dataclasses import replace
+    corrected_phrases = []
+    for phrase in phrases:
+        nearby = [text for start, end, text in subtitles if end > phrase.start and start < phrase.end]
+        reference = " ".join(dict.fromkeys(nearby))
+        similar = bool(reference) and SequenceMatcher(None, phrase.text.casefold(), reference.casefold()).ratio() >= 0.45
+        corrected = corrector(phrase.text, reference) if similar else phrase.text
+        corrected_phrases.append(replace(phrase, text=corrected or phrase.text))
+    return corrected_phrases
 
 
 def download_audio(url: str, output_dir: Path) -> Path:
