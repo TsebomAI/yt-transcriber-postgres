@@ -19,6 +19,14 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="YT Transcriber Content")
 app.mount("/static", StaticFiles(directory="web/static"), name="static")
 templates = Jinja2Templates(directory="web/templates")
+
+def _static_version() -> str:
+    try:
+        return str(int(Path("web/static/style.css").stat().st_mtime))
+    except OSError:
+        return "1"
+
+templates.env.globals["STATIC_VERSION"] = _static_version()
 def slugify(value: str) -> str:
     value = re.sub(r"[^\w\s-]", "", value.lower(), flags=re.UNICODE).strip()
     return re.sub(r"[-\s]+", "-", value) or "item"
