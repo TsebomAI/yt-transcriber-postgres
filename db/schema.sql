@@ -46,6 +46,16 @@ CREATE TABLE IF NOT EXISTS phrase_analyses (
 
 CREATE INDEX IF NOT EXISTS ix_phrase_analyses_track_id ON phrase_analyses (track_id);
 
+CREATE TABLE IF NOT EXISTS transcription_jobs (
+    id SERIAL PRIMARY KEY,
+    job_type VARCHAR(20) NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    status VARCHAR(20) NOT NULL DEFAULT 'running',
+    track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 INSERT INTO topics (name, slug, is_system)
 VALUES ('Main', 'main', TRUE)
 ON CONFLICT (slug) DO NOTHING;

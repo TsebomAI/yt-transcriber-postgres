@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
-from .db import PhraseAnalysis, SessionLocal, Topic, Track, init_db
+from .db import PhraseAnalysis, SessionLocal, Topic, Track, TranscriptionJob, init_db
 from .llm import analyze_phrase, is_analysis_enabled, phrase_hash
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,19 @@ def slugify(value: str) -> str:
     value = re.sub(r"[^\w\s-]", "", value.lower(), flags=re.UNICODE).strip()
     return re.sub(r"[-\s]+", "-", value) or "item"
 @app.on_event("startup")
-def startup(): init_db()
+def startup():
+    init_db()
+    # Jobs from a previous process run can never finish; mark them failed so
+    # the admin buttons do not stay in the "transcribing" state forever.
+    with SessionLocal() as db:
+        stale = db.scalars(
+            select(TranscriptionJob).where(TranscriptionJob.status == "running")
+        ).all()
+        for job in stale:
+            job.status = "failed"
+            job.updated_at = _utc_now()
+        if stale:
+            db.commit()
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
     with SessionLocal() as db:
@@ -179,6 +191,34 @@ def parse_transcript(transcript: str) -> list[dict[str, object]]:
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _set_job_status(job_id: int | None, status: str, track_id: int | None = None) -> None:
+    if not job_id:
+        return
+    with SessionLocal() as db:
+        job = db.get(TranscriptionJob, job_id)
+        if job is None:
+            return
+        job.status = status
+        if track_id is not None:
+            job.track_id = track_id
+        job.updated_at = _utc_now()
+        db.commit()
+
+
+@app.get("/admin/transcription/status")
+def transcription_status():
+    with SessionLocal() as db:
+        jobs = db.scalars(
+            select(TranscriptionJob).order_by(TranscriptionJob.id.desc()).limit(20)
+        ).all()
+        return JSONResponse({
+            "jobs": [
+                {"id": job.id, "type": job.job_type, "status": job.status}
+                for job in jobs
+            ]
+        })
 
 
 def parse_time_value(value: str) -> float | None:
@@ -589,7 +629,7 @@ def delete_topic(topic_id: int):
             raise HTTPException(409, "Topic with content cannot be deleted")
         db.delete(topic); db.commit()
     return RedirectResponse("/admin", 303)
-def transcribe_audio_job(audio_data: bytes, filename: str, topic_id: int, source_url: str = "") -> None:
+def transcribe_audio_job(audio_data: bytes, filename: str, topic_id: int, source_url: str = "", job_id: int | None = None) -> None:
     """Transcribe an MP3 payload and persist its audio and transcript."""
     from app.config import load_config
     from app.diarize import load_pipeline
@@ -634,12 +674,14 @@ def transcribe_audio_job(audio_data: bytes, filename: str, topic_id: int, source
                 )
                 db.add(new_track)
                 db.commit()
+        _set_job_status(job_id, "completed", new_track.id)
         logger.info("Uploaded audio transcription saved: %s", title)
     except Exception:
+        _set_job_status(job_id, "failed")
         logger.exception("Uploaded audio transcription job failed")
 
 
-def transcribe_youtube_job(source_url: str, topic_id: int) -> None:
+def transcribe_youtube_job(source_url: str, topic_id: int, job_id: int | None = None) -> None:
     """Download and transcribe a YouTube URL, then persist the complete result."""
     from app.config import load_config
     from app.diarize import load_pipeline
@@ -687,8 +729,10 @@ def transcribe_youtube_job(source_url: str, topic_id: int) -> None:
                 )
                 db.add(new_track)
                 db.commit()
+        _set_job_status(job_id, "completed", new_track.id)
         logger.info("YouTube transcription saved: %s", source_url)
     except Exception:
+        _set_job_status(job_id, "failed")
         logger.exception("YouTube transcription job failed for submitted URL")
 
 @app.post("/admin/tracks")
@@ -706,7 +750,11 @@ def add_track(
         topic = db.get(Topic, topic_id)
         if topic is None:
             raise HTTPException(404, "Тема не найдена")
-    background_tasks.add_task(transcribe_youtube_job, source_url, topic_id)
+        job = TranscriptionJob(job_type="youtube", source=source_url, status="running")
+        db.add(job)
+        db.commit()
+        job_id = job.id
+    background_tasks.add_task(transcribe_youtube_job, source_url, topic_id, job_id)
     return RedirectResponse("/admin", 303)
 
 @app.post("/admin/tracks/upload")
@@ -730,5 +778,9 @@ async def upload_audio_track(
     with SessionLocal() as db:
         if db.get(Topic, topic_id) is None:
             raise HTTPException(404, "Тема не найдена")
-    background_tasks.add_task(transcribe_audio_job, audio_data, filename, topic_id)
+        job = TranscriptionJob(job_type="upload", source=filename, status="running")
+        db.add(job)
+        db.commit()
+        job_id = job.id
+    background_tasks.add_task(transcribe_audio_job, audio_data, filename, topic_id, "", job_id)
     return RedirectResponse("/admin", 303)
