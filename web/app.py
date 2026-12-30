@@ -53,7 +53,7 @@ def _create_scheduled_backup() -> None:
     env = os.environ.copy()
     env["PGPASSWORD"] = _database_password(database_url())
     result = subprocess.run(
-        ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", str(backup_dir / filename), database_url()],
+        ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", str(backup_dir / filename), _pg_dump_url(database_url())],
         env=env, capture_output=True, text=True, timeout=3600, check=False,
     )
     if result.returncode:
@@ -750,7 +750,7 @@ def download_database_backup():
     env["PGPASSWORD"] = _database_password(database_url())
     try:
         result = subprocess.run(
-            ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", str(backup_dir / filename), database_url()],
+            ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", str(backup_dir / filename), _pg_dump_url(database_url())],
             env=env,
             capture_output=True,
             text=True,
@@ -770,6 +770,14 @@ def download_database_backup():
 def _database_password(url: str) -> str:
     from sqlalchemy.engine import make_url
     return make_url(url).password or ""
+
+
+def _pg_dump_url(url: str) -> str:
+    from sqlalchemy.engine import make_url
+    parsed = make_url(url)
+    if parsed.drivername == "postgresql+psycopg":
+        return parsed.set(drivername="postgresql").render_as_string(hide_password=False)
+    return url
 
 
 @app.get("/admin", response_class=HTMLResponse)
