@@ -36,7 +36,6 @@ def analysis_settings() -> dict[str, Any]:
         raise LLMError("Некорректные параметры LLM_TIMEOUT, LLM_MAX_TOKENS или LLM_TEMPERATURE") from exc
     return {
         "enabled": _env_flag("LLM_ENABLED", True) and bool(api_key),
-        "auto": _env_flag("ANALYSIS_AUTO", True),
         "api_key": api_key,
         "base_url": base_url,
         "model": model,
@@ -49,14 +48,6 @@ def analysis_settings() -> dict[str, Any]:
 def is_analysis_enabled() -> bool:
     try:
         return bool(analysis_settings()["enabled"])
-    except LLMError:
-        return False
-
-
-def analysis_auto_enabled() -> bool:
-    try:
-        settings = analysis_settings()
-        return bool(settings["enabled"] and settings["auto"])
     except LLMError:
         return False
 

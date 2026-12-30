@@ -13,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 from .db import PhraseAnalysis, SessionLocal, Topic, Track, init_db
-from .llm import analysis_auto_enabled, analyze_phrase, is_analysis_enabled, phrase_hash
+from .llm import analyze_phrase, is_analysis_enabled, phrase_hash
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="YT Transcriber Content")
@@ -634,12 +634,6 @@ def transcribe_audio_job(audio_data: bytes, filename: str, topic_id: int, source
                 )
                 db.add(new_track)
                 db.commit()
-                new_track_id = new_track.id
-        if analysis_auto_enabled():
-            try:
-                analyze_track_job(new_track_id)
-            except Exception:
-                logger.exception("Automatic phrase analysis failed for uploaded track %s", new_track_id)
         logger.info("Uploaded audio transcription saved: %s", title)
     except Exception:
         logger.exception("Uploaded audio transcription job failed")
@@ -693,12 +687,6 @@ def transcribe_youtube_job(source_url: str, topic_id: int) -> None:
                 )
                 db.add(new_track)
                 db.commit()
-                new_track_id = new_track.id
-        if analysis_auto_enabled():
-            try:
-                analyze_track_job(new_track_id)
-            except Exception:
-                logger.exception("Automatic phrase analysis failed for YouTube track %s", new_track_id)
         logger.info("YouTube transcription saved: %s", source_url)
     except Exception:
         logger.exception("YouTube transcription job failed for submitted URL")
