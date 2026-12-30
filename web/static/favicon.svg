@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title>YT Transcriber</title>
+  <desc>Синяя звуковая волна в форме буквы T</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5271ff"/>
+      <stop offset="1" stop-color="#263c73"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <path d="M14 19h36M32 19v28" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M13 39v-8m8 14V25m8 20V20m8 25V25m8 14v-8" fill="none" stroke="#b9c6ff" stroke-width="4" stroke-linecap="round"/>
+</svg>
