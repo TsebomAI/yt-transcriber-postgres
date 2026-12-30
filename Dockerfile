@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # ffmpeg нужен yt-dlp (конвертация в MP3) и pyannote (декодирование аудио);
 # nodejs — JS-рантайм для yt-dlp (часть роликов требует JS-вычисления YouTube)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg nodejs \
+    && apt-get install -y --no-install-recommends ffmpeg nodejs postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -4,15 +4,30 @@ import logging
 import re
 import tempfile
 from datetime import datetime, timezone
+import os
+import subprocess
+import threading
+import time
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
-from .db import PhraseAnalysis, SessionLocal, Topic, Track, TranscriptionJob, init_db
+from .db import (
+    PhraseAnalysis,
+    SessionLocal,
+    Topic,
+    Track,
+    TranscriptionJob,
+    configure_database,
+    database_url,
+    init_db,
+    runtime_settings,
+    save_runtime_settings,
+)
 from .llm import analyze_phrase, correct_transcript_phrase, is_analysis_enabled, phrase_hash
 
 logger = logging.getLogger(__name__)
@@ -27,6 +42,48 @@ def _static_version() -> str:
         return "1"
 
 templates.env.globals["STATIC_VERSION"] = _static_version()
+_backup_thread: threading.Thread | None = None
+_backup_stop = threading.Event()
+
+
+def _create_scheduled_backup() -> None:
+    backup_dir = Path(os.getenv("DB_BACKUP_DIR", "/app/runtime/backups"))
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"database-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.dump"
+    env = os.environ.copy()
+    env["PGPASSWORD"] = _database_password(database_url())
+    result = subprocess.run(
+        ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", str(backup_dir / filename), database_url()],
+        env=env, capture_output=True, text=True, timeout=3600, check=False,
+    )
+    if result.returncode:
+        logger.error("Scheduled pg_dump failed: %s", result.stderr)
+
+
+def _backup_worker() -> None:
+    while not _backup_stop.wait(60):
+        settings = runtime_settings()
+        if not settings.get("backup_enabled"):
+            continue
+        interval = max(1, int(settings.get("backup_interval_hours", 24)))
+        marker = settings.get("last_backup_at", 0)
+        if time.time() - float(marker) < interval * 3600:
+            continue
+        try:
+            _create_scheduled_backup()
+            settings["last_backup_at"] = time.time()
+            save_runtime_settings(settings)
+        except Exception:
+            logger.exception("Scheduled database backup failed")
+
+
+def _start_backup_worker() -> None:
+    global _backup_thread
+    if _backup_thread and _backup_thread.is_alive():
+        return
+    _backup_stop.clear()
+    _backup_thread = threading.Thread(target=_backup_worker, name="database-backup", daemon=True)
+    _backup_thread.start()
 def slugify(value: str) -> str:
     value = re.sub(r"[^\w\s-]", "", value.lower(), flags=re.UNICODE).strip()
     return re.sub(r"[-\s]+", "-", value) or "item"
@@ -35,6 +92,7 @@ def startup():
     init_db()
     # Jobs from a previous process run can never finish; mark them failed so
     # the admin buttons do not stay in the "transcribing" state forever.
+    _start_backup_worker()
     with SessionLocal() as db:
         stale = db.scalars(
             select(TranscriptionJob).where(TranscriptionJob.status == "running")
@@ -629,6 +687,91 @@ def audio(slug: str, request: Request):
             "Content-Range": f"bytes {start}-{end}/{total}",
         },
     )
+@app.get("/admin/settings", response_class=HTMLResponse)
+def database_settings_page(request: Request, message: str = ""):
+    settings = runtime_settings()
+    current_url = database_url()
+    backup_dir = Path(os.getenv("DB_BACKUP_DIR", "/app/runtime/backups"))
+    backups = sorted(backup_dir.glob("*.dump"), key=lambda path: path.stat().st_mtime, reverse=True) if backup_dir.exists() else []
+    safe_url = current_url.split("@")[-1] if "@" in current_url else current_url
+    return templates.TemplateResponse(
+        request=request,
+        name="settings.html",
+        context={
+            "message": message,
+            "db_url": settings.get("url", ""),
+            "using_runtime_url": bool(settings.get("url")),
+            "safe_url": safe_url,
+            "backup_enabled": settings.get("backup_enabled", False),
+            "backup_interval_hours": settings.get("backup_interval_hours", 24),
+            "last_backup": backups[0].name if backups else "—",
+            "backup_files": backups,
+        },
+    )
+
+
+@app.post("/admin/settings/database")
+def save_database_settings(
+    database_url_value: str = Form(...),
+    action: str = Form("save"),
+):
+    url = database_url_value.strip()
+    if not url.startswith(("postgresql://", "postgresql+psycopg://")):
+        raise HTTPException(400, "Укажите PostgreSQL URL (postgresql:// или postgresql+psycopg://)")
+    try:
+        configure_database(url)
+        init_db()
+    except Exception as exc:
+        logger.exception("Unable to switch database")
+        raise HTTPException(400, "Не удалось подключиться или инициализировать базу данных") from exc
+    return RedirectResponse("/admin/settings?message=Подключение+сохранено", 303)
+
+
+@app.post("/admin/settings/backup")
+def update_backup_settings(
+    enabled: str = Form(""),
+    interval_hours: int = Form(24),
+):
+    if interval_hours < 1 or interval_hours > 8760:
+        raise HTTPException(400, "Интервал должен быть от 1 до 8760 часов")
+    settings = runtime_settings()
+    settings["backup_enabled"] = enabled == "on"
+    settings["backup_interval_hours"] = interval_hours
+    save_runtime_settings(settings)
+    return RedirectResponse("/admin/settings?message=Расписание+сохранено", 303)
+
+
+@app.get("/admin/settings/backup/download")
+def download_database_backup():
+    backup_dir = Path(os.getenv("DB_BACKUP_DIR", "/app/runtime/backups"))
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"database-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.dump"
+    env = os.environ.copy()
+    env["PGPASSWORD"] = _database_password(database_url())
+    try:
+        result = subprocess.run(
+            ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", str(backup_dir / filename), database_url()],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=3600,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.exception("Database dump failed")
+        raise HTTPException(500, "Не удалось создать резервную копию") from exc
+    if result.returncode:
+        logger.error("pg_dump failed: %s", result.stderr)
+        raise HTTPException(500, "Не удалось создать резервную копию")
+    from fastapi.responses import FileResponse
+    return FileResponse(backup_dir / filename, filename=filename, media_type="application/octet-stream")
+
+
+def _database_password(url: str) -> str:
+    from sqlalchemy.engine import make_url
+    return make_url(url).password or ""
+
+
 @app.get("/admin", response_class=HTMLResponse)
 def admin(request: Request):
     with SessionLocal() as db:

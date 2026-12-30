@@ -1,12 +1,65 @@
 from __future__ import annotations
+import json
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, create_engine, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
-DB_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://postgres:postgres@db:5432/transcriber")
+DEFAULT_DB_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://postgres:postgres@db:5432/transcriber")
+RUNTIME_CONFIG = Path(os.getenv("DB_RUNTIME_CONFIG", "/app/runtime/database.json"))
+
+
+def _configured_url() -> str:
+    try:
+        data = json.loads(RUNTIME_CONFIG.read_text(encoding="utf-8"))
+        url = str(data.get("url", "")).strip()
+        if url:
+            return url
+    except (OSError, json.JSONDecodeError, TypeError):
+        pass
+    return DEFAULT_DB_URL
+
+
+DB_URL = _configured_url()
 engine = create_engine(DB_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def database_url() -> str:
+    return DB_URL
+
+
+def runtime_settings() -> dict:
+    try:
+        data = json.loads(RUNTIME_CONFIG.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_runtime_settings(settings: dict) -> None:
+    RUNTIME_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    RUNTIME_CONFIG.write_text(json.dumps(settings), encoding="utf-8")
+    try:
+        RUNTIME_CONFIG.chmod(0o600)
+    except OSError:
+        pass
+
+
+def configure_database(url: str) -> None:
+    global DB_URL, engine, SessionLocal
+    new_engine = create_engine(url, pool_pre_ping=True)
+    with new_engine.connect() as connection:
+        connection.execute(text("SELECT 1"))
+    old_engine = engine
+    engine = new_engine
+    SessionLocal.configure(bind=engine)
+    DB_URL = url
+    old_engine.dispose()
+    settings = runtime_settings()
+    settings["url"] = url
+    save_runtime_settings(settings)
 class Base(DeclarativeBase): pass
 class Topic(Base):
     __tablename__ = "topics"

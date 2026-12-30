@@ -8,5 +8,8 @@ output/*
 !output/.gitkeep
 
 # PostgreSQL data files
- db/data/*
+db/data/*
 !db/data/.gitkeep
+
+runtime/database.json
+runtime/backups/
