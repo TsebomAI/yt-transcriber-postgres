@@ -47,26 +47,47 @@ def build_download_command(url: str, output_template: str) -> list[str]:
 
 
 def download_audio_and_subtitles(url: str, output_dir: Path) -> tuple[Path, Path | None]:
-    """Download MP3 and the best available English YouTube subtitles."""
+    """Download audio and optionally one English subtitle track.
+
+    Subtitle failures are deliberately non-fatal: YouTube may return 429 for
+    one of several language aliases even when the audio download succeeded.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="yt-transcriber-") as tmp_dir:
         template = str(Path(tmp_dir) / "%(title)s.%(ext)s")
-        command = [
+        audio_command = [
             "yt-dlp", "--no-playlist", "-x", "--audio-format", "mp3", "--audio-quality", "0",
-            "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en",
-            "--sub-format", "json3/vtt/srt", "-o", template, url,
+            "-o", template, url,
         ]
-        logger.info("Скачивание аудио и субтитров: %s", url)
-        result = subprocess.run(command)
+        logger.info("Скачивание аудио: %s", url)
+        result = subprocess.run(audio_command)
         if result.returncode != 0:
             raise RuntimeError(f"yt-dlp не смог скачать аудио (код возврата {result.returncode}).")
         candidates = sorted(Path(tmp_dir).glob("*.mp3"))
         if not candidates:
             raise RuntimeError("yt-dlp завершился, но MP3-файл не найден.")
-        subtitle_candidates = sorted(
-            path for path in Path(tmp_dir).iterdir()
-            if path.suffix.lower() in {".json3", ".vtt", ".srt"}
-        )
+
+        # Official subtitles are preferred. If unavailable, try auto captions.
+        subtitle_candidates: list[Path] = []
+        for auto in (False, True):
+            subtitle_command = [
+                "yt-dlp", "--no-playlist", "--skip-download", "--sub-langs", "en",
+                "--sub-format", "json3/vtt/srt", "-o", template,
+            ]
+            if auto:
+                subtitle_command.append("--write-auto-subs")
+            else:
+                subtitle_command.append("--write-subs")
+            subtitle_command.append(url)
+            subtitle_result = subprocess.run(subtitle_command)
+            subtitle_candidates = sorted(
+                path for path in Path(tmp_dir).iterdir()
+                if path.suffix.lower() in {".json3", ".vtt", ".srt"}
+            )
+            if subtitle_result.returncode == 0 and subtitle_candidates:
+                break
+            subtitle_candidates = []
+
         audio_target = output_dir / candidates[0].name
         subtitle_target = output_dir / subtitle_candidates[0].name if subtitle_candidates else None
         shutil.move(str(candidates[0]), str(audio_target))
