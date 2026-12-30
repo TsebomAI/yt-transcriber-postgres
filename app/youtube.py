@@ -13,6 +13,12 @@ from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
+
+def _yt_dlp_base() -> list[str]:
+    """Use the Node runtime explicitly; yt-dlp no longer assumes it by default."""
+    return ["yt-dlp", "--js-runtimes", "node:/usr/bin/node"]
+
+
 _YT_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 
 
@@ -56,11 +62,19 @@ def download_audio_and_subtitles(url: str, output_dir: Path) -> tuple[Path, Path
     with tempfile.TemporaryDirectory(prefix="yt-transcriber-") as tmp_dir:
         template = str(Path(tmp_dir) / "%(title)s.%(ext)s")
         audio_command = [
-            "yt-dlp", "--no-playlist", "-x", "--audio-format", "mp3", "--audio-quality", "0",
+            *_yt_dlp_base(), "--no-playlist", "-x", "--audio-format", "mp3", "--audio-quality", "0",
             "-o", template, url,
         ]
         logger.info("Скачивание аудио: %s", url)
         result = subprocess.run(audio_command)
+        if result.returncode != 0:
+            logger.warning("Основной YouTube-клиент не скачал аудио; пробуем резервный клиент")
+            fallback_command = [
+                *_yt_dlp_base(), "--extractor-args", "youtube:player_client=web_safari,web_embedded",
+                "--no-playlist", "-x", "--audio-format", "mp3", "--audio-quality", "0",
+                "-o", template, url,
+            ]
+            result = subprocess.run(fallback_command)
         if result.returncode != 0:
             raise RuntimeError(f"yt-dlp не смог скачать аудио (код возврата {result.returncode}).")
         candidates = sorted(Path(tmp_dir).glob("*.mp3"))
@@ -71,7 +85,7 @@ def download_audio_and_subtitles(url: str, output_dir: Path) -> tuple[Path, Path
         subtitle_candidates: list[Path] = []
         for auto in (False, True):
             subtitle_command = [
-                "yt-dlp", "--no-playlist", "--skip-download", "--sub-langs", "en",
+                *_yt_dlp_base(), "--no-playlist", "--skip-download", "--sub-langs", "en",
                 "--sub-format", "json3/vtt/srt", "-o", template,
             ]
             if auto:
