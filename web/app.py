@@ -282,10 +282,38 @@ def update_transcript(
         db.commit()
     return RedirectResponse(f"/track/{slug}", 303)
 @app.get("/track/{slug}/audio")
-def audio(slug: str):
+def audio(slug: str, request: Request):
     with SessionLocal() as db: track = db.scalar(select(Track).where(Track.slug == slug))
     if not track or not track.audio_data: raise HTTPException(404)
-    return Response(track.audio_data, media_type=track.audio_mime)
+    audio_data = track.audio_data
+    total = len(audio_data)
+    range_header = request.headers.get("range")
+    if not range_header:
+        return Response(audio_data, media_type=track.audio_mime, headers={"Accept-Ranges": "bytes"})
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+    if not match or (match.group(1) == "" and match.group(2) == ""):
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"})
+    start_text, end_text = match.groups()
+    if start_text:
+        start = int(start_text)
+        end = int(end_text) if end_text else total - 1
+    else:
+        length = int(end_text)
+        start = max(total - length, 0)
+        end = total - 1
+    if start >= total or end < start:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"})
+    end = min(end, total - 1)
+    content = audio_data[start:end + 1]
+    return Response(
+        content,
+        status_code=206,
+        media_type=track.audio_mime,
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{total}",
+        },
+    )
 @app.get("/admin", response_class=HTMLResponse)
 def admin(request: Request):
     with SessionLocal() as db:
