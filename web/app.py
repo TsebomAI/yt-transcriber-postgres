@@ -505,12 +505,30 @@ def update_speakers(slug: str, speakers_json: str = Form(...)):
         track = db.scalar(select(Track).where(Track.slug == slug))
         if not track:
             raise HTTPException(404, "Дорожка не найдена")
+        parsed_segments = parse_transcript(track.transcript)
+        existing_speakers = {
+            str(segment.get("speaker", "")).strip()
+            for segment in parsed_segments
+            if str(segment.get("speaker", "")).strip()
+        }
+        for old, new in rename.items():
+            if old and old != new:
+                existing_speakers.discard(old)
+            existing_speakers.add(new)
+
         lines = []
-        for segment in parse_transcript(track.transcript):
+        for segment in parsed_segments:
             old_speaker = str(segment.get("speaker", ""))
             speaker = rename.get(old_speaker, old_speaker)
             label = f"{speaker}: " if speaker else ""
             lines.append(f"[{segment.get('start', '')} --> {segment.get('end', '')}] {label}{segment.get('text', '')}")
+        represented_speakers = {
+            rename.get(str(segment.get("speaker", "")), str(segment.get("speaker", "")))
+            for segment in parsed_segments
+            if str(segment.get("text", "")).strip()
+        }
+        for speaker in sorted(existing_speakers - represented_speakers, key=str.casefold):
+            lines.append(f"[0 --> 0] {speaker}: ")
         track.transcript = "\n".join(lines)
         db.commit()
     return RedirectResponse(f"/track/{slug}", 303)
@@ -527,7 +545,18 @@ def update_transcript(
     except (json.JSONDecodeError, ValueError):
         raise HTTPException(400, "Некорректный формат расшифровки")
 
+    with SessionLocal() as db:
+        existing_track = db.scalar(select(Track).where(Track.slug == slug))
+    if not existing_track:
+        raise HTTPException(404, "Дорожка не найдена")
+    registered_speakers = {
+        str(segment.get("speaker", "")).strip()
+        for segment in parse_transcript(existing_track.transcript)
+        if not str(segment.get("text", "")).strip() and str(segment.get("speaker", "")).strip()
+    }
+
     lines = []
+    represented_speakers = set()
     for segment in segments:
         if not isinstance(segment, dict):
             raise HTTPException(400, "Некорректный отрывок расшифровки")
@@ -553,8 +582,13 @@ def update_transcript(
             raise HTTPException(400, "Время: секунды или формат ЧЧ:ММ:СС")
         if start_seconds < 0 or end_seconds < start_seconds:
             raise HTTPException(400, "Проверьте интервалы времени")
+        if speaker:
+            represented_speakers.add(speaker)
         label = f"{speaker}: " if speaker else ""
         lines.append(f"[{start} --> {end}] {label}{text}")
+
+    for speaker in sorted(registered_speakers - represented_speakers, key=str.casefold):
+        lines.append(f"[0 --> 0] {speaker}: ")
 
     with SessionLocal() as db:
         track = db.scalar(select(Track).where(Track.slug == slug))
