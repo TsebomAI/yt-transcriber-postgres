@@ -173,6 +173,50 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def parse_time_value(value: str) -> float | None:
+    """Parse seconds, M:SS or H:MM:SS into seconds; empty string means "not set"."""
+    value = value.strip().replace(",", ".")
+    if not value:
+        return None
+    parts = value.split(":")
+    if len(parts) > 3:
+        raise ValueError
+    numbers = [float(part) for part in parts]
+    if any(part < 0 for part in numbers):
+        raise ValueError
+    if len(parts) == 1:
+        return numbers[0]
+    if len(parts) == 2:
+        return numbers[0] * 60 + numbers[1]
+    return numbers[0] * 3600 + numbers[1] * 60 + numbers[2]
+
+
+def format_time_value(value: float | None) -> str:
+    if value is None:
+        return ""
+    total = int(round(float(value)))
+    return f"{total // 60}:{total % 60:02d}"
+
+
+@app.post("/track/{slug}/playback-range")
+def update_playback_range(slug: str, playback_start: str = Form(""), playback_end: str = Form("")):
+    try:
+        start = parse_time_value(playback_start)
+        end = parse_time_value(playback_end)
+    except ValueError:
+        raise HTTPException(400, "Время: секунды или формат ЧЧ:ММ:СС")
+    if start is not None and end is not None and end <= start:
+        raise HTTPException(400, "Конец должен быть позже начала")
+    with SessionLocal() as db:
+        track = db.scalar(select(Track).where(Track.slug == slug))
+        if track is None:
+            raise HTTPException(404, "Дорожка не найдена")
+        track.playback_start_seconds = start
+        track.playback_end_seconds = end
+        db.commit()
+    return JSONResponse({"status": "saved"})
+
+
 def _save_phrase_analysis(
     db,
     track_id: int,
@@ -302,6 +346,14 @@ def track_page(request: Request, slug: str):
             "speakers": speakers,
             "analyses": analyses,
             "analysis_enabled": is_analysis_enabled(),
+            "playback_start_text": format_time_value(
+                float(track.playback_start_seconds) if track.playback_start_seconds is not None else None
+            ),
+            "playback_end_text": format_time_value(
+                float(track.playback_end_seconds) if track.playback_end_seconds is not None else None
+            ),
+            "playback_start_value": "" if track.playback_start_seconds is None else f"{float(track.playback_start_seconds):.3f}",
+            "playback_end_value": "" if track.playback_end_seconds is None else f"{float(track.playback_end_seconds):.3f}",
         },
     )
 

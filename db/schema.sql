@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     audio_data BYTEA,
     audio_mime VARCHAR(100) NOT NULL DEFAULT 'audio/mpeg',
     duration_seconds NUMERIC(10,3),
+    playback_start_seconds NUMERIC(10,3),
+    playback_end_seconds NUMERIC(10,3),
     is_published BOOLEAN NOT NULL DEFAULT TRUE,
     analysis_status VARCHAR(20) NOT NULL DEFAULT '',
     analysis_updated_at TIMESTAMPTZ,
