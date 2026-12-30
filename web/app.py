@@ -3,15 +3,17 @@ import json
 import logging
 import re
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
-from .db import SessionLocal, Topic, Track, init_db
+from .db import PhraseAnalysis, SessionLocal, Topic, Track, init_db
+from .llm import analysis_auto_enabled, analyze_phrase, is_analysis_enabled, phrase_hash
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="YT Transcriber Content")
@@ -166,6 +168,94 @@ def parse_transcript(transcript: str) -> list[dict[str, object]]:
         result.append(match.groupdict())
     return result
 
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _save_phrase_analysis(
+    db,
+    track_id: int,
+    segment_index: int,
+    text: str,
+    status: str,
+    result: dict | None = None,
+    error: str = "",
+) -> None:
+    analysis = db.scalar(
+        select(PhraseAnalysis).where(
+            PhraseAnalysis.track_id == track_id,
+            PhraseAnalysis.segment_index == segment_index,
+        )
+    )
+    if analysis is None:
+        analysis = PhraseAnalysis(track_id=track_id, segment_index=segment_index)
+        db.add(analysis)
+    analysis.phrase_hash = phrase_hash(text)
+    analysis.status = status
+    analysis.result = result
+    analysis.error = error
+    analysis.updated_at = _utc_now()
+
+
+def analyze_track_job(track_id: int) -> None:
+    with SessionLocal() as db:
+        track = db.get(Track, track_id)
+        if track is None:
+            return
+        segments = parse_transcript(track.transcript)
+        track.analysis_status = "running"
+        track.analysis_updated_at = _utc_now()
+        db.commit()
+        final_status = "completed"
+        try:
+            for index, segment in enumerate(segments):
+                text = str(segment.get("text", "")).strip()
+                if not text:
+                    continue
+                existing = db.scalar(
+                    select(PhraseAnalysis).where(
+                        PhraseAnalysis.track_id == track_id,
+                        PhraseAnalysis.segment_index == index,
+                    )
+                )
+                current_hash = phrase_hash(text)
+                if existing and existing.phrase_hash == current_hash and existing.status == "done":
+                    continue
+                try:
+                    result = analyze_phrase(text)
+                    _save_phrase_analysis(db, track_id, index, text, "done", result)
+                except Exception as exc:
+                    logger.warning("Phrase analysis failed for track %s segment %s: %s", track_id, index, exc)
+                    _save_phrase_analysis(db, track_id, index, text, "error", error=str(exc)[:1000])
+                db.commit()
+        except Exception:
+            final_status = "failed"
+            logger.exception("Phrase analysis job failed for track %s", track_id)
+        track.analysis_status = final_status
+        track.analysis_updated_at = _utc_now()
+        db.commit()
+
+
+def analyze_single_phrase_job(track_id: int, segment_index: int) -> None:
+    with SessionLocal() as db:
+        track = db.get(Track, track_id)
+        if track is None:
+            return
+        segments = parse_transcript(track.transcript)
+        if segment_index < 0 or segment_index >= len(segments):
+            return
+        text = str(segments[segment_index].get("text", "")).strip()
+        if not text:
+            return
+        try:
+            result = analyze_phrase(text)
+            _save_phrase_analysis(db, track_id, segment_index, text, "done", result)
+        except Exception as exc:
+            logger.warning("Phrase analysis failed for track %s segment %s: %s", track_id, segment_index, exc)
+            _save_phrase_analysis(db, track_id, segment_index, text, "error", error=str(exc)[:1000])
+        db.commit()
+
 @app.post("/track/{slug}/title")
 def update_track_title(slug: str, title: str = Form(...)):
     title = title.strip()
@@ -187,7 +277,16 @@ def track_page(request: Request, slug: str):
         track = db.scalar(
             select(Track).options(selectinload(Track.topic)).where(Track.slug == slug)
         )
-    if not track: raise HTTPException(404)
+        if track is None:
+            raise HTTPException(404)
+        analyses = {
+            row.segment_index: {
+                "status": row.status,
+                "result": row.result or {},
+                "error": row.error or "",
+            }
+            for row in db.scalars(select(PhraseAnalysis).where(PhraseAnalysis.track_id == track.id))
+        }
     segments = parse_transcript(track.transcript)
     speakers = []
     for segment in segments:
@@ -197,8 +296,90 @@ def track_page(request: Request, slug: str):
     return templates.TemplateResponse(
         request=request,
         name="track.html",
-        context={"track": track, "segments": segments, "speakers": speakers},
+        context={
+            "track": track,
+            "segments": segments,
+            "speakers": speakers,
+            "analyses": analyses,
+            "analysis_enabled": is_analysis_enabled(),
+        },
     )
+
+@app.get("/track/{slug}/analysis/status")
+def analysis_status(slug: str):
+    with SessionLocal() as db:
+        track = db.scalar(select(Track).where(Track.slug == slug))
+        if track is None:
+            raise HTTPException(404, "Дорожка не найдена")
+        segments = parse_transcript(track.transcript)
+        analyses = {
+            row.segment_index: row
+            for row in db.scalars(select(PhraseAnalysis).where(PhraseAnalysis.track_id == track.id))
+        }
+        return JSONResponse({
+            "enabled": is_analysis_enabled(),
+            "status": track.analysis_status or "",
+            "total": len(segments),
+            "analyses": [
+                {
+                    "index": index,
+                    "status": analyses[index].status if index in analyses else "",
+                    "result": analyses[index].result or {} if index in analyses else {},
+                    "error": analyses[index].error or "" if index in analyses else "",
+                }
+                for index in range(len(segments))
+            ],
+        })
+
+
+@app.post("/track/{slug}/analysis")
+def start_track_analysis(slug: str, background_tasks: BackgroundTasks):
+    if not is_analysis_enabled():
+        raise HTTPException(503, "Разбор фраз не настроен: укажите LLM_API_KEY")
+    with SessionLocal() as db:
+        track = db.scalar(select(Track).where(Track.slug == slug))
+        if track is None:
+            raise HTTPException(404, "Дорожка не найдена")
+        if track.analysis_status == "running":
+            return JSONResponse({"status": "running"}, status_code=409)
+        track.analysis_status = "running"
+        track.analysis_updated_at = _utc_now()
+        db.commit()
+        track_id = track.id
+    background_tasks.add_task(analyze_track_job, track_id)
+    return JSONResponse({"status": "running"})
+
+
+@app.post("/track/{slug}/analysis/{segment_index}")
+def start_phrase_analysis(slug: str, segment_index: int, background_tasks: BackgroundTasks):
+    if not is_analysis_enabled():
+        raise HTTPException(503, "Разбор фраз не настроен: укажите LLM_API_KEY")
+    with SessionLocal() as db:
+        track = db.scalar(select(Track).where(Track.slug == slug))
+        if track is None:
+            raise HTTPException(404, "Дорожка не найдена")
+        segments = parse_transcript(track.transcript)
+        if segment_index < 0 or segment_index >= len(segments):
+            raise HTTPException(404, "Фраза не найдена")
+        if track.analysis_status == "running":
+            raise HTTPException(409, "Разбор всей дорожки уже выполняется")
+        existing = db.scalar(
+            select(PhraseAnalysis).where(
+                PhraseAnalysis.track_id == track.id,
+                PhraseAnalysis.segment_index == segment_index,
+            )
+        )
+        if existing is not None and existing.status == "pending":
+            return JSONResponse({"status": "pending"}, status_code=409)
+        text = str(segments[segment_index].get("text", "")).strip()
+        if not text:
+            raise HTTPException(400, "Нельзя разобрать пустую фразу")
+        _save_phrase_analysis(db, track.id, segment_index, text, "pending")
+        db.commit()
+        track_id = track.id
+    background_tasks.add_task(analyze_single_phrase_job, track_id, segment_index)
+    return JSONResponse({"status": "pending"})
+
 
 @app.post("/track/{slug}/speakers")
 def update_speakers(slug: str, speakers_json: str = Form(...)):
@@ -379,7 +560,7 @@ def transcribe_audio_job(audio_data: bytes, filename: str, topic_id: int, source
                 while db.scalar(select(Track.id).where(Track.slug == slug)) is not None:
                     slug = f"{base_slug}-{suffix}"
                     suffix += 1
-                db.add(Track(
+                new_track = Track(
                     topic_id=topic.id,
                     title=title,
                     slug=slug,
@@ -390,8 +571,15 @@ def transcribe_audio_job(audio_data: bytes, filename: str, topic_id: int, source
                     audio_data=audio_data,
                     audio_mime="audio/mpeg",
                     is_published=True,
-                ))
+                )
+                db.add(new_track)
                 db.commit()
+                new_track_id = new_track.id
+        if analysis_auto_enabled():
+            try:
+                analyze_track_job(new_track_id)
+            except Exception:
+                logger.exception("Automatic phrase analysis failed for uploaded track %s", new_track_id)
         logger.info("Uploaded audio transcription saved: %s", title)
     except Exception:
         logger.exception("Uploaded audio transcription job failed")
@@ -431,7 +619,7 @@ def transcribe_youtube_job(source_url: str, topic_id: int) -> None:
                 while db.scalar(select(Track.id).where(Track.slug == slug)) is not None:
                     slug = f"{base_slug}-{suffix}"
                     suffix += 1
-                db.add(Track(
+                new_track = Track(
                     topic_id=topic.id,
                     title=title,
                     slug=slug,
@@ -442,8 +630,15 @@ def transcribe_youtube_job(source_url: str, topic_id: int) -> None:
                     audio_data=audio_path.read_bytes(),
                     audio_mime="audio/mpeg",
                     is_published=True,
-                ))
+                )
+                db.add(new_track)
                 db.commit()
+                new_track_id = new_track.id
+        if analysis_auto_enabled():
+            try:
+                analyze_track_job(new_track_id)
+            except Exception:
+                logger.exception("Automatic phrase analysis failed for YouTube track %s", new_track_id)
         logger.info("YouTube transcription saved: %s", source_url)
     except Exception:
         logger.exception("YouTube transcription job failed for submitted URL")

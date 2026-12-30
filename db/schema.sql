@@ -23,9 +23,26 @@ CREATE TABLE IF NOT EXISTS tracks (
     audio_mime VARCHAR(100) NOT NULL DEFAULT 'audio/mpeg',
     duration_seconds NUMERIC(10,3),
     is_published BOOLEAN NOT NULL DEFAULT TRUE,
+    analysis_status VARCHAR(20) NOT NULL DEFAULT '',
+    analysis_updated_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS phrase_analyses (
+    id SERIAL PRIMARY KEY,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    segment_index INTEGER NOT NULL,
+    phrase_hash VARCHAR(64) NOT NULL,
+    status VARCHAR(20) NOT NULL,
+    result JSONB,
+    error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (track_id, segment_index)
+);
+
+CREATE INDEX IF NOT EXISTS ix_phrase_analyses_track_id ON phrase_analyses (track_id);
 
 INSERT INTO topics (name, slug, is_system)
 VALUES ('Main', 'main', TRUE)

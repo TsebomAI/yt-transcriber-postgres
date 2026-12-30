@@ -1,6 +1,7 @@
 from __future__ import annotations
 import os
-from sqlalchemy import Boolean, ForeignKey, Integer, LargeBinary, Numeric, String, Text, create_engine, text
+from datetime import datetime, timezone
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, create_engine, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 DB_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://postgres:postgres@db:5432/transcriber")
@@ -31,10 +32,31 @@ class Track(Base):
     audio_mime: Mapped[str] = mapped_column(String(100), default="audio/mpeg")
     duration_seconds: Mapped[float | None] = mapped_column(Numeric(10, 3))
     is_published: Mapped[bool] = mapped_column(Boolean, default=True)
+    analysis_status: Mapped[str] = mapped_column(String(20), default="")
+    analysis_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     topic: Mapped[Topic] = relationship(back_populates="tracks")
+
+
+class PhraseAnalysis(Base):
+    __tablename__ = "phrase_analyses"
+    __table_args__ = (UniqueConstraint("track_id", "segment_index", name="uq_phrase_analyses_track_segment"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    track_id: Mapped[int] = mapped_column(ForeignKey("tracks.id", ondelete="CASCADE"))
+    segment_index: Mapped[int] = mapped_column(Integer)
+    phrase_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20))
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
 def init_db() -> None:
     Base.metadata.create_all(engine)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE topics ADD COLUMN IF NOT EXISTS banner_data BYTEA"))
         conn.execute(text("ALTER TABLE topics ADD COLUMN IF NOT EXISTS banner_mime VARCHAR(100)"))
+        conn.execute(text("ALTER TABLE tracks ADD COLUMN IF NOT EXISTS analysis_status VARCHAR(20) NOT NULL DEFAULT ''"))
+        conn.execute(text("ALTER TABLE tracks ADD COLUMN IF NOT EXISTS analysis_updated_at TIMESTAMPTZ"))
         conn.execute(text("INSERT INTO topics (name, slug, is_system) VALUES ('Main', 'main', TRUE) ON CONFLICT (slug) DO NOTHING"))
