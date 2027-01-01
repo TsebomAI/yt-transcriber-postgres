@@ -732,7 +732,7 @@ def save_database_settings(
         except Exception as exc:
             logger.exception("Unable to switch to the default database")
             raise HTTPException(400, "Не удалось подключиться к базе данных по умолчанию") from exc
-        return RedirectResponse("/admin/settings?message=Подключение+к+базе+по+умолчанию+восстановлено", 303)
+        return RedirectResponse("/admin/settings", 303)
 
     url = database_url_value.strip()
     if not url.startswith(("postgresql://", "postgresql+psycopg://")):
@@ -743,7 +743,7 @@ def save_database_settings(
     except Exception as exc:
         logger.exception("Unable to switch database")
         raise HTTPException(400, "Не удалось подключиться или инициализировать базу данных") from exc
-    return RedirectResponse("/admin/settings?message=Подключение+сохранено", 303)
+    return RedirectResponse("/admin/settings", 303)
 
 
 @app.post("/admin/settings/backup")
