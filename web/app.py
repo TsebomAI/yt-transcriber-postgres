@@ -3,7 +3,7 @@ import json
 import logging
 import re
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import subprocess
 import threading
@@ -698,6 +698,9 @@ def database_settings_page(request: Request, message: str = ""):
     backup_dir = Path(os.getenv("DB_BACKUP_DIR", "/app/runtime/backups"))
     backups = sorted(backup_dir.glob("*.dump"), key=lambda path: path.stat().st_mtime, reverse=True) if backup_dir.exists() else []
     safe_url = current_url.split("@")[-1] if "@" in current_url else current_url
+    backup_enabled = bool(settings.get("backup_enabled"))
+    now = datetime.now().astimezone()
+    next_backup = (now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).strftime("%d.%m.%Y %H:%M")
     return templates.TemplateResponse(
         request=request,
         name="settings.html",
@@ -707,8 +710,8 @@ def database_settings_page(request: Request, message: str = ""):
             "default_db_url": default_database_url(),
             "using_runtime_url": bool(settings.get("url")),
             "safe_url": safe_url,
-            "backup_enabled": settings.get("backup_enabled", False),
-            "backup_interval_hours": settings.get("backup_interval_hours", 24),
+            "backup_enabled": backup_enabled,
+            "next_backup": next_backup,
             "last_backup": backups[0].name if backups else "—",
             "backup_files": backups,
         },
@@ -751,7 +754,7 @@ def update_backup_settings(
     settings = runtime_settings()
     settings["backup_enabled"] = enabled == "on"
     save_runtime_settings(settings)
-    return RedirectResponse("/admin/settings?message=Расписание+сохранено", 303)
+    return RedirectResponse("/admin/settings?message=Настройки+backup+сохранены", 303)
 
 
 @app.get("/admin/settings/backup/download")
