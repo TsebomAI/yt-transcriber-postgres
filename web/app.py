@@ -803,7 +803,7 @@ def admin(request: Request):
             select(Topic, func.count(Track.id).label("track_count"))
             .outerjoin(Track)
             .group_by(Topic.id)
-            .order_by(Topic.name)
+            .order_by(Topic.is_system.desc(), func.lower(Topic.name))
         ).all()
         topics = [
             {
