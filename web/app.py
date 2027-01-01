@@ -104,19 +104,8 @@ def startup():
         if stale:
             db.commit()
 @app.get("/", response_class=HTMLResponse)
-def home(request: Request):
-    with SessionLocal() as db:
-        topics = db.execute(
-            select(Topic, func.count(Track.id).label("track_count"))
-            .outerjoin(Track)
-            .group_by(Topic.id)
-            .order_by(Topic.is_system.desc(), Topic.name)
-        ).all()
-        topic_items = [
-            {"topic": topic, "track_count": count, "has_banner": bool(topic.banner_data)}
-            for topic, count in topics
-        ]
-    return templates.TemplateResponse(request=request, name="home.html", context={"topics": topic_items})
+def home():
+    return RedirectResponse("/admin", 307)
 @app.get("/topic/{slug}/banner")
 def topic_banner(slug: str):
     with SessionLocal() as db:
