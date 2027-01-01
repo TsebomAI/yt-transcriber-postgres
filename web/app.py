@@ -14,7 +14,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import selectinload
 from .db import (
     PhraseAnalysis,
@@ -61,17 +61,31 @@ def _create_scheduled_backup() -> None:
         logger.error("Scheduled pg_dump failed: %s", result.stderr)
 
 
+def _database_change_marker() -> str:
+    with SessionLocal() as db:
+        return str(db.execute(text("SELECT pg_current_wal_lsn()")).scalar_one())
+
+
 def _backup_worker() -> None:
-    while not _backup_stop.wait(60):
+    while not _backup_stop.wait(30):
         settings = runtime_settings()
         if not settings.get("backup_enabled"):
             continue
-        interval = max(1, int(settings.get("backup_interval_hours", 24)))
-        marker = settings.get("last_backup_at", 0)
-        if time.time() - float(marker) < interval * 3600:
+        now = datetime.now().astimezone()
+        if now.hour != 0 or now.minute != 0:
+            continue
+        today = now.date().isoformat()
+        if settings.get("last_backup_date") == today:
             continue
         try:
+            current_marker = _database_change_marker()
+            if settings.get("last_backup_marker") == current_marker:
+                settings["last_backup_date"] = today
+                save_runtime_settings(settings)
+                continue
             _create_scheduled_backup()
+            settings["last_backup_marker"] = current_marker
+            settings["last_backup_date"] = today
             settings["last_backup_at"] = time.time()
             save_runtime_settings(settings)
         except Exception:
@@ -734,11 +748,8 @@ def update_backup_settings(
     enabled: str = Form(""),
     interval_hours: int = Form(24),
 ):
-    if interval_hours < 1 or interval_hours > 8760:
-        raise HTTPException(400, "Интервал должен быть от 1 до 8760 часов")
     settings = runtime_settings()
     settings["backup_enabled"] = enabled == "on"
-    settings["backup_interval_hours"] = interval_hours
     save_runtime_settings(settings)
     return RedirectResponse("/admin/settings?message=Расписание+сохранено", 303)
 
